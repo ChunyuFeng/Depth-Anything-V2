@@ -5,6 +5,7 @@
 # LICENSE file in the root directory of this source tree.
 
 from typing import Callable, Optional
+import os
 
 from torch import Tensor, nn
 import torch.nn.functional as F
@@ -33,7 +34,14 @@ class SwiGLUFFN(nn.Module):
         return self.w3(hidden)
 
 
+def _xformers_disabled() -> bool:
+    value = os.environ.get("DEPTHANYTHING_DISABLE_XFORMERS", "")
+    return value.lower() in {"1", "true", "yes", "on"}
+
+
 try:
+    if _xformers_disabled():
+        raise ImportError("Disabled by DEPTHANYTHING_DISABLE_XFORMERS")
     from xformers.ops import SwiGLU
 
     XFORMERS_AVAILABLE = True

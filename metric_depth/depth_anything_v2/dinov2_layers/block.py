@@ -9,6 +9,7 @@
 #   https://github.com/rwightman/pytorch-image-models/tree/master/timm/layers/patch_embed.py
 
 import logging
+import os
 from typing import Callable, List, Any, Tuple, Dict
 
 import torch
@@ -23,7 +24,14 @@ from .mlp import Mlp
 logger = logging.getLogger("dinov2")
 
 
+def _xformers_disabled() -> bool:
+    value = os.environ.get("DEPTHANYTHING_DISABLE_XFORMERS", "")
+    return value.lower() in {"1", "true", "yes", "on"}
+
+
 try:
+    if _xformers_disabled():
+        raise ImportError("Disabled by DEPTHANYTHING_DISABLE_XFORMERS")
     from xformers.ops import fmha
     from xformers.ops import scaled_index_add, index_select_cat
 

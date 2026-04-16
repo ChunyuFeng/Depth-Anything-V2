@@ -9,6 +9,7 @@
 #   https://github.com/rwightman/pytorch-image-models/tree/master/timm/models/vision_transformer.py
 
 import logging
+import os
 
 from torch import Tensor
 from torch import nn
@@ -17,7 +18,14 @@ from torch import nn
 logger = logging.getLogger("dinov2")
 
 
+def _xformers_disabled() -> bool:
+    value = os.environ.get("DEPTHANYTHING_DISABLE_XFORMERS", "")
+    return value.lower() in {"1", "true", "yes", "on"}
+
+
 try:
+    if _xformers_disabled():
+        raise ImportError("Disabled by DEPTHANYTHING_DISABLE_XFORMERS")
     from xformers.ops import memory_efficient_attention, unbind, fmha
 
     XFORMERS_AVAILABLE = True
@@ -79,5 +87,3 @@ class MemEffAttention(Attention):
         x = self.proj(x)
         x = self.proj_drop(x)
         return x
-
-        

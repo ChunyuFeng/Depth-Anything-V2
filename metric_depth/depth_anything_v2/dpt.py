@@ -174,6 +174,74 @@ class DepthAnythingV2(nn.Module):
         self.pretrained = DINOv2(model_name=encoder)
         
         self.depth_head = DPTHead(self.pretrained.embed_dim, features, use_bn, out_channels=out_channels, use_clstoken=use_clstoken)
+
+    @staticmethod
+    def _constrain_to_multiple_of(value, multiple_of=14, min_val=0, max_val=None):
+        rounded = int(round(float(value) / float(multiple_of)) * multiple_of)
+        if max_val is not None and rounded > max_val:
+            rounded = int(np.floor(float(value) / float(multiple_of)) * multiple_of)
+        if rounded < min_val:
+            rounded = int(np.ceil(float(value) / float(multiple_of)) * multiple_of)
+        return rounded
+
+    @classmethod
+    def get_preprocess_size(cls, height, width, input_size=518):
+        resize = Resize(
+            width=input_size,
+            height=input_size,
+            resize_target=False,
+            keep_aspect_ratio=True,
+            ensure_multiple_of=14,
+            resize_method="lower_bound",
+            image_interpolation_method=cv2.INTER_CUBIC,
+        )
+        new_width, new_height = resize.get_size(width, height)
+        return int(new_height), int(new_width)
+
+    def preprocess_tensor_batch_rgb(self, rgb_batch, input_size=518, raw_is_rgb=True):
+        if rgb_batch.ndim != 4 or rgb_batch.shape[1] != 3:
+            raise ValueError(f"Expected rgb_batch with shape [N, 3, H, W], got {tuple(rgb_batch.shape)}")
+
+        orig_h, orig_w = int(rgb_batch.shape[-2]), int(rgb_batch.shape[-1])
+        proc_h, proc_w = self.get_preprocess_size(orig_h, orig_w, input_size=input_size)
+
+        x = rgb_batch
+        if not torch.is_floating_point(x):
+            x = x.float()
+        else:
+            x = x.to(dtype=torch.float32)
+
+        # The current test pipeline feeds RGB tensors into infer_images(), which expects BGR arrays
+        # and immediately swaps channels with cv2.COLOR_BGR2RGB. Keep that behavior for parity.
+        if raw_is_rgb:
+            x = x[:, [2, 1, 0], :, :]
+
+        x = x / 255.0
+        if (proc_h, proc_w) != (orig_h, orig_w):
+            x = F.interpolate(x, size=(proc_h, proc_w), mode="bicubic", align_corners=False)
+
+        mean = torch.tensor([0.485, 0.456, 0.406], device=x.device, dtype=x.dtype).view(1, 3, 1, 1)
+        std = torch.tensor([0.229, 0.224, 0.225], device=x.device, dtype=x.dtype).view(1, 3, 1, 1)
+        x = (x - mean) / std
+        return x.contiguous(), (orig_h, orig_w), (proc_h, proc_w)
+
+    def postprocess_depth_batch(self, depth, orig_size, proc_size, return_torch=False):
+        proc_h, proc_w = proc_size
+        orig_h, orig_w = orig_size
+        outs = []
+        for idx in range(depth.shape[0]):
+            d = depth[idx:idx + 1, :proc_h, :proc_w]
+            if (proc_h, proc_w) != (orig_h, orig_w):
+                d = F.interpolate(
+                    d.unsqueeze(1),
+                    (orig_h, orig_w),
+                    mode="bilinear",
+                    align_corners=True,
+                )[0, 0]
+            else:
+                d = d[0]
+            outs.append(d if return_torch else d.detach().cpu().numpy())
+        return outs
     
     def forward(self, x):
         patch_h, patch_w = x.shape[-2] // 14, x.shape[-1] // 14
@@ -235,6 +303,16 @@ class DepthAnythingV2(nn.Module):
             d = F.interpolate(d.unsqueeze(1), (ho, wo), mode="bilinear", align_corners=True)[0, 0]
             outs.append(d if return_torch else d.detach().cpu().numpy())
         return outs
+
+    @torch.no_grad()
+    def infer_tensor_batch_rgb(self, rgb_batch, input_size=518, return_torch=False, raw_is_rgb=True):
+        processed, orig_size, proc_size = self.preprocess_tensor_batch_rgb(
+            rgb_batch,
+            input_size=input_size,
+            raw_is_rgb=raw_is_rgb,
+        )
+        depth = self.forward(processed)
+        return self.postprocess_depth_batch(depth, orig_size, proc_size, return_torch=return_torch)
 
     def image2tensor_nobatch(self, raw_image, input_size=518):
         """
